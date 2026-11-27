@@ -7,7 +7,19 @@ param(
     [switch]$Hooks,
     [switch]$ProbeRays,
     [switch]$RayTracing,
-    [switch]$Prewarm
+    [switch]$Prewarm,
+    # Build every shader and pipeline with these exact settings, then stop (no game). Run once after building, and
+    # again after updates or new areas; later runs skip what is already built. Shows a progress bar.
+    [switch]$PrewarmOnly,
+    # How long a draw waits for a pipeline still being built before it is skipped that frame. 500 makes
+    # characters (skin, hair, eyes, clothes) appear complete instead of in pieces; best after a prewarm.
+    [ValidateRange(0, 10000)][int]$PipelineWaitMs = 20,
+    # Opt-in: NaN guard on typed image/buffer stores too, not only colour outputs (black blocks on water/skin).
+    [switch]$NanGuardStores,
+    # Opt-in: frames wait for textures (characters arrive sharp and coloured; can cost fps everywhere).
+    [switch]$TextureWait,
+    # Extra settings over the ones below, e.g. -More @{VICTORY_LOG='warn'}
+    [hashtable]$More = @{}
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -56,7 +68,7 @@ $set = [ordered]@{
     VICTORY_BACK_OWN_VIEW        = '1'
     VICTORY_WIDE_MERGE           = '1'
     VICTORY_MIRROR_FAST          = '1'
-    VICTORY_PIPELINE_WAIT_MS     = '20'
+    VICTORY_PIPELINE_WAIT_MS     = "$PipelineWaitMs"
     VICTORY_ASYNC_SUBMIT         = '1'
     VICTORY_QUEUE2               = '1'
     VICTORY_INDIRECT_WINDOW      = '1'
@@ -118,13 +130,40 @@ if ($ProbeRays -and -not $RayTracing) {
     $set.VICTORY_AMBIENT_AIR = '1.5'
 }
 if ($RayTracing) { $set.VICTORY_BVH_BUILDER = '1' }
+if ($NanGuardStores) { $set.VICTORY_NAN_GUARD_STORES = '1' }
+if ($TextureWait) { $set.VICTORY_TEXTURE_NO_WAIT = '0' }
+foreach ($k in $More.Keys) { $set[$k] = $More[$k] }
 
 foreach ($k in $set.Keys) { Set-Item -Path "Env:$k" -Value $set[$k] }
 
-if ($Prewarm) {
-    Write-Host "Prewarming shaders and pipelines..." -ForegroundColor Cyan
+if ($Prewarm -or $PrewarmOnly) {
+    # The settings above are part of the shader cache's key: prewarm with the same switches you play with.
+    Write-Host "Prewarming shaders..." -ForegroundColor Cyan
     & $exe shaders $gameDir
-    & $exe warm
+    Write-Host "Prewarming pipelines (every pipeline earlier runs recorded)..." -ForegroundColor Cyan
+    $ErrorActionPreference = 'Continue'
+    & $exe warm 2>&1 | ForEach-Object {
+        $line = "$_"
+        if ($line -match '^(\d+) pipelines known, (\d+) made before .*; (\d+) to make') {
+            Write-Host $line
+            $script:warmTotal = [int]$Matches[3]
+        } elseif ($line -match '^(\d+) of (\d+), (\d+) s$') {
+            $n = [int]$Matches[1]; $all = [int]$Matches[2]; $secs = [int]$Matches[3]
+            $left = if ($n -gt 0) { [TimeSpan]::FromSeconds($secs * ($all - $n) / $n) } else { [TimeSpan]::Zero }
+            Write-Progress -Activity 'Prewarming pipelines' -Status ("{0:N0} of {1:N0}, about {2:hh\:mm\:ss} left" -f $n, $all, $left) `
+                -PercentComplete ([Math]::Min(100, 100 * $n / [Math]::Max(1, $all)))
+        } elseif ($line -match ' made in ') {
+            Write-Progress -Activity 'Prewarming pipelines' -Completed
+            Write-Host $line -ForegroundColor Green
+        } elseif ($line -notmatch '^\s*$' -and $line -notmatch ' INFO ') {
+            Write-Host $line
+        }
+    }
+    $ErrorActionPreference = 'Stop'
+    if ($PrewarmOnly) {
+        Write-Host 'Prewarm finished. Start the game with the same switches (without -PrewarmOnly).' -ForegroundColor Green
+        exit 0
+    }
 }
 
 $runsDir = Join-Path $root 'runs'
@@ -132,7 +171,7 @@ New-Item -ItemType Directory -Force -Path $runsDir | Out-Null
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $logPath = Join-Path $runsDir "3070-$stamp.log"
 
-Write-Host "=== victory-scarlett RTX 3070 8GB (release, $Console, MipDrop=$MipDrop, PagePool=1) ===" -ForegroundColor Green
+Write-Host "=== victory-scarlett RTX 3070 8GB (release, $Console, MipDrop=$MipDrop, PagePool=1, pipeline wait $PipelineWaitMs ms, card windows $CardWindowsMB MB) ===" -ForegroundColor Green
 Write-Host "Log: $logPath"
 $ErrorActionPreference = 'Continue'
 & $exe run $Game --execute --console $Console 2>&1 | Tee-Object -FilePath $logPath

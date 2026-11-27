@@ -54,6 +54,34 @@ You need [Rust](https://rustup.rs) and Visual Studio C++ Build Tools (with Windo
 - `-Prewarm` stopping around ~25,700 shaders is normal (ray-tracing shaders are skipped while RT is off).
 - On **12+ GB VRAM** cards, add `-MipDrop 0` for full-resolution texture mips.
 
+### Prewarm, then play with complete characters (this fork: maplerouteadmin-dev)
+
+Tested on an RTX 5070 12 GB / Ryzen 5 5600X / 32 GB, Series S, Chapter 1 city save.
+
+1. **Prewarm once, without starting the game** (progress bar, then it stops):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\play-3070.ps1 -PrewarmOnly -MipDrop 0 -Game "C:\path\to\game_scarlett_master.exe"
+   ```
+   - It translates every shader, then builds every pipeline earlier runs recorded (`victory.exe warm`). The first time it was 88,613 pipelines in 37 min here; later prewarms skip what is built.
+   - **Use the same switches you play with.** The settings are part of the shader cache's key.
+   - Run it again after you have played into new places, so their pipelines are built too.
+   - Measured on the same save and settings, before vs after: draws skipped for a pipeline still being built fell from 7,668-15,845 to 3,936 per 5-minute run, and the worst frame from 615-681 to 392 skips.
+2. **Play with a longer pipeline wait:**
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\play-3070.ps1 -MipDrop 0 -PipelineWaitMs 500 -CardWindowsMB 0 -Game "C:\path\to\game_scarlett_master.exe"
+   ```
+   - `-PipelineWaitMs 500`: a draw waits up to 500 ms (default 20) for a pipeline still being built. Jason's face, hair and clothes then appear complete instead of in pieces. After a prewarm there is little left to wait for.
+   - `-CardWindowsMB 0` (12 GB card): memory windows stay in system RAM only. With 512 (the default) the card holds a second copy of up to 512 MB of them. In a same-save A/B (port-authority/cgbj-nvidia#43), 0 used 0.4-1.1 GB less VRAM and 0.5-2.0 GB less private commit, with the same picture and no slower frames.
+
+Opt-in switches for testing:
+- `-NanGuardStores`: the NaN guard also on typed image/buffer stores (`VICTORY_NAN_GUARD_STORES=1`), not only colour outputs. Aimed at black blocks on water and skin. The first run re-translates shaders.
+- `-TextureWait`: frames wait for textures (`VICTORY_TEXTURE_NO_WAIT=0`). Characters arrive sharp and coloured, but this can cost fps everywhere.
+- `-More @{VICTORY_X='1'}`: any extra setting over the script's own.
+
+Known: `VICTORY_RT_RESOLVE=1` (run `CS_RaytracingResolve` with ray tracing off) leaves the screen black for minutes while ~1,000 pipelines build. `warm` does not build them, because they were left out when recorded. Grey blocks on the water remain an open problem.
+
+On 32 GB of RAM, give Windows a minute between closing and restarting the game. A run started straight after another failed with "memory allocation of 1048576 bytes failed" while the previous run's memory was still being returned.
+
 ---
 
 # Scarlett fork (branch `scarlett-fox`), state of 2026-11-26
